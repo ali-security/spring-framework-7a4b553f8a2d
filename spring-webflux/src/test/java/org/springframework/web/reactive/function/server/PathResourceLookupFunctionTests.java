@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
@@ -27,11 +28,13 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpMethod;
 import org.springframework.web.testfixture.http.server.reactive.MockServerHttpRequest;
 import org.springframework.web.testfixture.server.MockServerWebExchange;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
@@ -130,6 +133,69 @@ public class PathResourceLookupFunctionTests {
 		testEncodedPathTraversal(location, "/resources/meta-inf/manifest.mf");
 		testEncodedPathTraversal(location, "/resources/Meta-Inf/MANIFEST.MF");
 		testEncodedPathTraversal(location, "/resources/%77eb-inf/web.xml");
+	}
+
+	@Test // CVE-2026-22745
+	public void lookupChecksExistsFirst() {
+		AtomicBoolean existsCalled = new AtomicBoolean();
+		AtomicBoolean canReadCalled = new AtomicBoolean();
+		File file = new File("/dev/my.txt") {
+			@Override
+			public boolean exists() {
+				existsCalled.set(true);
+				return false;
+			}
+			@Override
+			public boolean canRead() {
+				canReadCalled.set(true);
+				return false;
+			}
+		};
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", createLocation(file));
+		MockServerHttpRequest mockRequest = MockServerHttpRequest.get("https://localhost/resources/my.txt").build();
+		ServerRequest request = new DefaultServerRequest(MockServerWebExchange.from(mockRequest), Collections.emptyList());
+
+		StepVerifier.create(function.apply(request))
+				.expectComplete()
+				.verify();
+		assertThat(existsCalled).isTrue();
+		assertThat(canReadCalled).isFalse();
+	}
+
+	@Test // CVE-2026-22745
+	public void lookupChecksCanReadAfterExists() {
+		AtomicBoolean existsCalled = new AtomicBoolean();
+		AtomicBoolean canReadCalled = new AtomicBoolean();
+		File file = new File("/dev/my.txt") {
+			@Override
+			public boolean exists() {
+				existsCalled.set(true);
+				return true;
+			}
+			@Override
+			public boolean canRead() {
+				canReadCalled.set(true);
+				return false;
+			}
+		};
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", createLocation(file));
+		MockServerHttpRequest mockRequest = MockServerHttpRequest.get("https://localhost/resources/my.txt").build();
+		ServerRequest request = new DefaultServerRequest(MockServerWebExchange.from(mockRequest), Collections.emptyList());
+
+		StepVerifier.create(function.apply(request))
+				.expectComplete()
+				.verify();
+		assertThat(existsCalled).isTrue();
+		assertThat(canReadCalled).isTrue();
+	}
+
+	private Resource createLocation(File relativeFile) {
+		return new FileSystemResource("/dev/") {
+			@Override
+			public Resource createRelative(String relativePath) {
+				return new FileSystemResource(relativeFile);
+			}
+		};
 	}
 
 	private void testEncodedPathTraversal(Resource location, String requestPath) {
