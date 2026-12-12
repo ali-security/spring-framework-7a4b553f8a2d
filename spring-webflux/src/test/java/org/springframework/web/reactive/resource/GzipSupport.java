@@ -19,9 +19,11 @@ package org.springframework.web.reactive.resource;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.zip.GZIPOutputStream;
@@ -36,6 +38,7 @@ import org.junit.jupiter.api.extension.ParameterResolver;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.lang.Nullable;
 import org.springframework.util.FileCopyUtils;
 
 /**
@@ -50,8 +53,13 @@ class GzipSupport implements AfterEachCallback, ParameterResolver {
 	public void afterEach(ExtensionContext context) throws Exception {
 		GzippedFiles gzippedFiles = getStore(context).remove(GzippedFiles.class, GzippedFiles.class);
 		if (gzippedFiles != null) {
-			for (File gzippedFile: gzippedFiles.created) {
-				gzippedFile.delete();
+			try {
+				for (File gzippedFile: gzippedFiles.created) {
+					gzippedFile.delete();
+				}
+			}
+			finally {
+				gzippedFiles.unlock();
 			}
 		}
 	}
@@ -74,9 +82,13 @@ class GzipSupport implements AfterEachCallback, ParameterResolver {
 
 		private final Set<File> created = new HashSet<>();
 
+		@Nullable
+		private FileChannel lockChannel;
+
 		void create(String filePath) {
 			try {
 				Resource location = new ClassPathResource("test/", EncodedResourceResolverTests.class);
+				lock(location);
 				Resource resource = new FileSystemResource(location.createRelative(filePath).getFile());
 
 				Path gzFilePath = Paths.get(resource.getFile().getAbsolutePath() + ".gz");
@@ -89,6 +101,35 @@ class GzipSupport implements AfterEachCallback, ParameterResolver {
 			}
 			catch (IOException ex) {
 				throw new RuntimeException(ex);
+			}
+		}
+
+		/**
+		 * Test classes in this module run in parallel forks and share the same
+		 * gzipped files, so hold an inter-process lock from the first file created
+		 * by a test until those files are deleted after it.
+		 */
+		private void lock(Resource location) throws IOException {
+			if (this.lockChannel == null) {
+				File lockFile = new File(location.getFile().getParentFile(), "gzip-support.lock");
+				FileChannel channel = FileChannel.open(lockFile.toPath(),
+						StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+				try {
+					channel.lock();
+				}
+				catch (IOException | RuntimeException ex) {
+					channel.close();
+					throw ex;
+				}
+				this.lockChannel = channel;
+			}
+		}
+
+		void unlock() throws IOException {
+			if (this.lockChannel != null) {
+				// Closing the channel releases the lock
+				this.lockChannel.close();
+				this.lockChannel = null;
 			}
 		}
 
