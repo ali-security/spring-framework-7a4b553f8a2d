@@ -28,6 +28,9 @@ import org.springframework.core.io.Resource;
 import org.springframework.web.servlet.handler.PathPatternsTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 
 /**
  * @author Arjen Poutsma
@@ -68,6 +71,29 @@ class PathResourceLookupFunctionTests {
 
 		Optional<Resource> result = function.apply(request);
 		assertThat(result.isPresent()).isFalse();
+	}
+
+	@Test
+	void encodedPathTraversal() throws Exception {
+		// Use a location that must never be consulted: i.e. we're only testing upfront validations...
+		Resource location = mock(Resource.class);
+		given(location.createRelative(any())).willThrow(new AssertionError("Resource should not be resolved"));
+
+		// Singly encoded
+		testEncodedPathTraversal(location, "/resources/%2E%2E/testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%2E%2E%2Ftestsecret/secret.txt");
+
+		// Doubly encoded
+		testEncodedPathTraversal(location, "/resources/%252E%252E/testsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%252E%252E%252Ftestsecret/secret.txt");
+		testEncodedPathTraversal(location, "/resources/%252F%252F%252E%252E%252F%252F%252E%252E/testsecret/secret.txt");
+	}
+
+	private void testEncodedPathTraversal(Resource location, String requestPath) {
+		PathResourceLookupFunction function = new PathResourceLookupFunction("/resources/**", location);
+		ServerRequest request = initRequest("GET", requestPath);
+
+		assertThat(function.apply(request)).isNotPresent();
 	}
 
 	@Test
